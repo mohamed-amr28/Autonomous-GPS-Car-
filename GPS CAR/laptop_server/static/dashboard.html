@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>RoboCar dashboard</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#111;--mut:#667;--ok:#0a7d33;--bad:#c62828;--card:#f2f4f7;--btn:#dde3ee}
+@media (prefers-color-scheme:dark){:root{--bg:#10131a;--fg:#eee;--mut:#99a;--ok:#4cd07a;--bad:#ff6b6b;--card:#1b2030;--btn:#2a3148}}
+body{margin:0;padding:12px;font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--fg);max-width:560px;margin:auto}
+.card{background:var(--card);border-radius:12px;padding:10px;margin:8px 0}.row{display:flex;justify-content:space-between;gap:8px;padding:2px 0}
+.mut{color:var(--mut)}.ok{color:var(--ok)}.bad{color:var(--bad)}
+button{font:inherit;font-weight:600;padding:12px;border:0;border-radius:10px;background:var(--btn);color:var(--fg);touch-action:manipulation}
+button.on{background:#1565c0;color:#fff}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#estop{width:100%;background:#c62828;color:#fff;font-size:22px;padding:18px}
+input{font:inherit;padding:8px;border-radius:8px;border:1px solid var(--mut);background:var(--bg);color:var(--fg);width:100%;box-sizing:border-box}
+.dist{display:flex;gap:6px}.dist div{flex:1;text-align:center;background:var(--bg);border-radius:8px;padding:6px}.dist b{font-size:20px;display:block}
+</style></head><body>
+<button id="estop">EMERGENCY STOP</button>
+<div class="card"><div class="row"><b id="state">-</b><span id="link">-</span></div>
+<div class="row"><span class="mut">phase / battery</span><span id="ph">-</span></div>
+<div class="row"><span class="mut">phone GPS / heading</span><span id="phone">-</span></div>
+<div class="row"><span class="mut">distance / bearing / ETA</span><span id="nav">-</span></div>
+<div class="row"><span class="mut">last command</span><span id="cmd">-</span></div>
+<div class="mut" id="why"></div></div>
+<div class="card"><div class="dist"><div>Left<b id="sl">-</b></div><div>Front<b id="sf">-</b></div><div>Right<b id="sr">-</b></div><div>Rear<b id="sb">-</b></div></div>
+<div class="row mut"><span>last scan L / C / R (cm)</span><span id="scan">-</span></div></div>
+<div class="card"><div class="grid">
+<button data-mode="MANUAL">Manual</button><button data-mode="AUTO">GPS auto</button><button data-mode="RETURN_TO_HOME">Return home</button></div></div>
+<div class="card"><div class="grid" style="grid-template-columns:repeat(3,1fr)">
+<span></span><button class="pad" data-c="FORWARD">&#9650;</button><span></span>
+<button class="pad" data-c="LEFT">&#9664;</button><button class="pad" data-c="STOP">&#9632;</button><button class="pad" data-c="RIGHT">&#9654;</button>
+<span></span><button class="pad" data-c="REVERSE">&#9660;</button><span></span></div>
+<div class="grid" style="margin-top:8px"><button data-sp="1">Slow</button><button data-sp="2" class="on">Medium</button><button data-sp="3">Fast</button></div></div>
+<div class="card"><div class="grid" style="grid-template-columns:1fr 1fr"><button id="dh">Destination = phone position</button><button id="hh">Home = phone position</button></div>
+<div class="grid" style="grid-template-columns:1fr 1fr auto;margin-top:8px"><input id="dlat" placeholder="dest lat"><input id="dlng" placeholder="dest lng"><button id="dset">Set</button></div>
+<div class="row mut"><span>destination</span><span id="dest">-</span></div></div>
+<div class="card"><b>Calibration</b>
+<div class="grid" style="grid-template-columns:1fr 1fr auto;margin-top:6px"><input id="ho" placeholder="heading offset deg"><input id="dc" placeholder="declination deg"><button id="cset">Save</button></div>
+<div class="row mut"><span>now</span><span id="cal">-</span></div></div>
+<script>
+const $ = id => document.getElementById(id);
+const post = b => fetch('/app/control', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(b)}).then(r => r.json());
+let state = 'MANUAL', speed = 2, timer = null;
+const f = (v, d = 0) => v === null || v === undefined ? '-' : (+v).toFixed(d);
+
+async function poll() {
+  try {
+    const s = await (await fetch('/app/status')).json();
+    state = s.state; $('state').textContent = s.state; $('state').className = s.state === 'EMERGENCY_STOP' || s.state === 'FAIL_SAFE' ? 'bad' : 'ok';
+    $('link').textContent = s.link.connected ? 'car online (' + s.link.last_seen_ms + ' ms)' : 'car OFFLINE'; $('link').className = s.link.connected ? 'ok' : 'bad';
+    $('ph').textContent = (s.phase || '-') + ' / ' + f(s.battery_pct) + '% ' + f(s.battery_v, 1) + 'V';
+    const p = s.phone; $('phone').textContent = (p.gps_valid ? 'GPS ok \u00b1' + f(p.acc_m, 1) + ' m' : 'no GPS') + ' / ' + (p.heading_deg === null ? 'no heading' : f(p.heading_deg) + '\u00b0');
+    $('phone').className = p.gps_valid && p.heading_deg !== null ? 'ok' : 'bad';
+    const n = s.nav || {}; $('nav').textContent = f(n.dist_to_target_m, 1) + ' m / ' + f(n.bearing_deg) + '\u00b0 / ' + f(n.eta_s) + ' s';
+    const c = s.last_cmd; $('cmd').textContent = c.cmd + ' ' + c.speed + '%' + (c.steer ? ' steer ' + c.steer : '') + (c.turn_deg ? ' turn ' + c.turn_deg + '\u00b0' : '');
+    $('why').textContent = (s.event ? '[' + s.event + '] ' : '') + c.reason;
+    $('sl').textContent = f(s.sensors.left); $('sf').textContent = f(s.sensors.front); $('sr').textContent = f(s.sensors.right); $('sb').textContent = f(s.sensors.rear);
+    const sc = s.last_scan; $('scan').textContent = sc ? f(sc.left) + ' / ' + f(sc.center) + ' / ' + f(sc.right) : '-';
+    $('dest').textContent = s.dest ? f(s.dest.lat, 6) + ', ' + f(s.dest.lng, 6) : 'none';
+    $('cal').textContent = 'offset ' + s.calib.heading_offset + '\u00b0, decl ' + s.calib.declination + '\u00b0';
+    document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('on', b.dataset.mode === s.state));
+  } catch (e) { $('link').textContent = 'server unreachable'; $('link').className = 'bad'; }
+}
+setInterval(poll, 500); poll();
+
+$('estop').onclick = async () => { if (state === 'EMERGENCY_STOP') await post({estop_release: true}); else await post({estop: true}); poll(); };
+document.querySelectorAll('[data-mode]').forEach(b => b.onclick = async () => { const r = await post({mode: b.dataset.mode, speed}); if (r.error) alert(r.error); poll(); });
+document.querySelectorAll('[data-sp]').forEach(b => b.onclick = () => { speed = +b.dataset.sp; document.querySelectorAll('[data-sp]').forEach(x => x.classList.toggle('on', x === b)); post({speed}); });
+function drive(cmd) { const b = {manual: {cmd, speed}}; if (state !== 'MANUAL') b.mode = 'MANUAL'; post(b); }
+document.querySelectorAll('.pad').forEach(b => {
+  const c = b.dataset.c;
+  const down = e => { e.preventDefault(); clearInterval(timer); drive(c); if (c !== 'STOP') timer = setInterval(() => drive(c), 150); };
+  const up = () => { clearInterval(timer); timer = null; if (c !== 'STOP') post({manual: {cmd: 'STOP'}}); };
+  b.addEventListener('pointerdown', down); b.addEventListener('pointerup', up); b.addEventListener('pointerleave', up); b.addEventListener('pointercancel', up);
+});
+$('dh').onclick = async () => { const r = await post({dest_here: true}); if (r.error) alert(r.error); poll(); };
+$('hh').onclick = async () => { const r = await post({home_here: true}); if (r.error) alert(r.error); poll(); };
+$('dset').onclick = async () => { const r = await post({dest: {lat: $('dlat').value, lng: $('dlng').value}}); if (r.error) alert(r.error); poll(); };
+$('cset').onclick = async () => { const c = {}; if ($('ho').value) c.heading_offset = $('ho').value; if ($('dc').value) c.declination = $('dc').value; await post({calib: c}); poll(); };
+</script></body></html>

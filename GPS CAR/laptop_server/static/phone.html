@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>RoboCar phone sensors</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#111;--mut:#667;--ok:#0a7d33;--bad:#c62828;--card:#f2f4f7}
+@media (prefers-color-scheme:dark){:root{--bg:#10131a;--fg:#eee;--mut:#99a;--ok:#4cd07a;--bad:#ff6b6b;--card:#1b2030}}
+body{margin:0;padding:16px;font:16px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--fg)}
+h1{font-size:20px;margin:0 0 8px}.card{background:var(--card);border-radius:12px;padding:12px;margin:10px 0}
+button{font:inherit;font-weight:600;padding:14px;border:0;border-radius:10px;width:100%;background:#1565c0;color:#fff}
+.row{display:flex;justify-content:space-between;padding:3px 0}.mut{color:var(--mut)}.ok{color:var(--ok)}.bad{color:var(--bad)}
+.big{font-size:42px;font-weight:700;text-align:center}
+</style></head><body>
+<h1>RoboCar phone sensors</h1>
+<div id="sec" class="card bad" hidden>This page is NOT on https. Browsers block GPS and compass on plain http.
+Open <b>https://&lt;laptop-ip&gt;:5443/phone</b> and accept the certificate warning.</div>
+<div class="card mut">Mount the phone <b>flat, screen up, top edge pointing to the car's front</b>, high and away from the
+motors and magnets. Keep this page open and the screen on. Outdoors only: GPS does not work indoors.</div>
+<button id="go">Start sending</button>
+<div class="card"><div class="mut">Compass heading (phone top edge)</div><div class="big" id="hd">--</div>
+<div class="row"><span class="mut">source</span><span id="hs">-</span></div>
+<div class="row"><span class="mut">tilt</span><span id="tilt">-</span></div></div>
+<div class="card">
+<div class="row"><span class="mut">GPS</span><span id="gps">waiting</span></div>
+<div class="row"><span class="mut">latitude</span><span id="la">-</span></div>
+<div class="row"><span class="mut">longitude</span><span id="lo">-</span></div>
+<div class="row"><span class="mut">accuracy</span><span id="ac">-</span></div></div>
+<div class="card">
+<div class="row"><span class="mut">server</span><span id="srv">not started</span></div>
+<div class="row"><span class="mut">sent / errors</span><span id="cnt">0 / 0</span></div>
+<div class="row"><span class="mut">screen wake lock</span><span id="wl">-</span></div></div>
+<script>
+const $ = id => document.getElementById(id);
+let pos = null, posAt = 0, head = null, headAt = 0, hsrc = null, tilt = null;
+let sent = 0, errs = 0, busy = false, started = false, wake = null;
+if (!window.isSecureContext) $('sec').hidden = false;
+
+function onPos(p) {
+  pos = {lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy, speed: p.coords.speed};
+  posAt = Date.now();
+  $('gps').textContent = 'fix'; $('gps').className = 'ok';
+  $('la').textContent = pos.lat.toFixed(6); $('lo').textContent = pos.lng.toFixed(6);
+  $('ac').textContent = pos.acc.toFixed(1) + ' m';
+}
+function onPosErr(e) { $('gps').textContent = 'error: ' + e.message; $('gps').className = 'bad'; }
+
+function onOri(e) {
+  let h = null, s = null;
+  if (typeof e.webkitCompassHeading === 'number' && !isNaN(e.webkitCompassHeading)) { h = e.webkitCompassHeading; s = 'iOS compass'; }
+  else if ((e.absolute === true || e.type === 'deviceorientationabsolute') && e.alpha !== null) { h = (360 - e.alpha) % 360; s = 'Android absolute'; }
+  if (e.beta !== null && e.gamma !== null) tilt = Math.max(Math.abs(e.beta), Math.abs(e.gamma));
+  if (h === null) return;
+  head = h; headAt = Date.now(); hsrc = s;
+  $('hd').textContent = h.toFixed(0) + '\u00b0'; $('hs').textContent = s;
+  $('tilt').textContent = tilt === null ? '-' : tilt.toFixed(0) + '\u00b0' + (tilt > 20 ? '  (not flat!)' : '');
+  $('tilt').className = tilt > 20 ? 'bad' : 'ok';
+}
+
+async function send() {
+  if (busy) return;
+  busy = true;
+  const body = {heading: Date.now() - headAt < 1500 ? head : null, hsrc: hsrc, tilt: tilt};
+  if (pos) Object.assign(body, pos, {pos_age_ms: Date.now() - posAt});
+  const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 1500), t0 = performance.now();
+  try {
+    const r = await fetch('/phone/sensors', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                             body: JSON.stringify(body), signal: ctl.signal});
+    const j = await r.json(); sent++;
+    $('srv').textContent = Math.round(performance.now() - t0) + ' ms' + (j.gps_valid ? '' : ' (server: no GPS yet)');
+    $('srv').className = j.gps_valid ? 'ok' : 'bad';
+  } catch (e) { errs++; $('srv').textContent = 'no answer'; $('srv').className = 'bad'; }
+  finally { clearTimeout(to); busy = false; $('cnt').textContent = sent + ' / ' + errs; }
+}
+
+async function lockScreen() {
+  try { wake = await navigator.wakeLock.request('screen'); $('wl').textContent = 'on'; $('wl').className = 'ok'; }
+  catch (e) { $('wl').textContent = 'unavailable - disable auto-lock manually'; $('wl').className = 'bad'; }
+}
+document.addEventListener('visibilitychange', () => { if (started && document.visibilityState === 'visible') lockScreen(); });
+
+$('go').onclick = async () => {
+  if (started) return;
+  started = true; $('go').textContent = 'Sending...'; $('go').style.background = '#2e7d32';
+  if (window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission) {
+    try { await DeviceOrientationEvent.requestPermission(); } catch (e) {}
+  }
+  window.addEventListener('deviceorientationabsolute', onOri, true);
+  window.addEventListener('deviceorientation', onOri, true);
+  navigator.geolocation.watchPosition(onPos, onPosErr, {enableHighAccuracy: true, maximumAge: 0, timeout: 15000});
+  lockScreen();
+  setInterval(send, 200);
+};
+</script></body></html>
